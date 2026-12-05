@@ -1,0 +1,87 @@
+name: HexoDash Build
+
+on:
+  push:
+    tags:
+      - '**'
+
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release Tag (e.g. v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build HexoDash
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-upx
+
+      - name: Create Build Directories
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build, dist
+
+      - name: Compile Windows Resources
+        shell: msys2 {0}
+        run: |
+          windres --codepage=65001 -i HexoDash.rc -O coff -o build/HexoDash-res.o
+
+      - name: Compile HexoDash
+        shell: msys2 {0}
+        run: |
+          gcc -std=c17 -finput-charset=UTF-8 -O3 -flto -fuse-linker-plugin -fno-fat-lto-objects \
+            -march=x86-64 -mtune=generic \
+            -fomit-frame-pointer -ffunction-sections -fdata-sections \
+            -fstack-protector-strong -fno-ident -DNDEBUG \
+            -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -D_WIN32_IE=0x0600 \
+            -Wall -Wextra -Wpedantic \
+            -municode -mwindows \
+            -Wl,--gc-sections -Wl,--strip-all -Wl,--dynamicbase -Wl,--nxcompat \
+            -Wl,--high-entropy-va -Wl,--no-insert-timestamp \
+            -static -static-libgcc \
+            -o dist/HexoDash.exe src/HexoDash.c build/HexoDash-res.o \
+            -lcomctl32 -luser32 -lgdi32
+
+      - name: UPX Compression
+        shell: msys2 {0}
+        run: |
+          upx --best --lzma --ultra-brute \
+            -o dist/HexoDash-UPX.exe \
+            dist/HexoDash.exe
+
+      - name: Show File Sizes
+        shell: pwsh
+        run: |
+          Get-Item dist/HexoDash.exe, dist/HexoDash-UPX.exe |
+            Select-Object Name, Length |
+            Format-Table -AutoSize
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: HexoDash ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/HexoDash.exe
+            dist/HexoDash-UPX.exe
+          fail_on_unmatched_files: true
